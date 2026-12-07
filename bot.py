@@ -287,7 +287,8 @@ async def handle_phone_lookup(message: Message) -> None:
         if user_id:
             text = (
                 f"📞 +{escape(phone_clean)}\n"
-                f"🆔 <code>{escape(str(user_id))}</code>"
+                f"🆔 <code>{escape(str(user_id))}</code>\n"
+                f'<a href="tg://user?id={user_id}">Profilni ochish</a>'
             )
         else:
             text = f"📞 +{escape(phone_clean)}"

@@ -282,18 +282,24 @@ async def handle_phone_lookup(message: Message) -> None:
             f"👤 {escape(display_nick)}\n"
             f"📞 +{escape(phone_clean)}"
         )
+        await message.reply(text, reply_markup=kb)
     else:
-        kb = None
         if user_id:
             text = (
                 f"📞 +{escape(phone_clean)}\n"
-                f"🆔 <code>{escape(str(user_id))}</code>\n"
-                f'<a href="tg://user?id={user_id}">Profilni ochish</a>'
+                f"🆔 <code>{escape(str(user_id))}</code>"
             )
+            await message.reply(text)
+            try:
+                await message.reply_contact(
+                    phone_number=f"+{phone_clean}",
+                    first_name=f"ID {user_id}",
+                    user_id=int(user_id),
+                )
+            except Exception as c_err:
+                logger.warning(f"[Lookup {phone_clean}] Kontakt yuborishda xato: {c_err}")
         else:
-            text = f"📞 +{escape(phone_clean)}"
-
-    await message.reply(text, reply_markup=kb)
+            await message.reply(f"📞 +{escape(phone_clean)}")
 
 
 async def main() -> None:

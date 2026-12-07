@@ -265,7 +265,7 @@ async def handle_phone_lookup(message: Message) -> None:
 
     c = res["contact"]
     phone_clean = str(c["phone_number"]).lstrip("+")
-    nick_name = str(c.get("nick_name") or f"+{phone_clean}").strip()
+    nick_name = str(c.get("nick_name") or "").strip()
     username = c.get("username")
     user_id = c.get("user_id")
 
@@ -277,20 +277,21 @@ async def handle_phone_lookup(message: Message) -> None:
                 [InlineKeyboardButton(text="Yozish", url=tg_link)]
             ]
         )
+        display_nick = nick_name or f"@{clean_user}"
         text = (
-            f"👤 {escape(nick_name)}\n"
+            f"👤 {escape(display_nick)}\n"
             f"📞 +{escape(phone_clean)}"
         )
     else:
-        id_part = f"\n🆔 <code>{escape(str(user_id))}</code>" if user_id else ""
-        tg_user_link = f'\n🔗 <a href="tg://user?id={user_id}">User ID orqali ochish</a>' if user_id else ""
-        text = (
-            f"👤 {escape(nick_name)}\n"
-            f"📞 +{escape(phone_clean)}"
-            f"{id_part}"
-            f"{tg_user_link}"
-        )
         kb = None
+        lines = []
+        if nick_name and nick_name != f"+{phone_clean}":
+            lines.append(f"👤 {escape(nick_name)}")
+        lines.append(f"📞 +{escape(phone_clean)}")
+        if user_id:
+            lines.append(f"🆔 <code>{escape(str(user_id))}</code>")
+            lines.append(f'🔗 <a href="tg://user?id={user_id}">User ID orqali ochish</a>')
+        text = "\n".join(lines)
 
     await message.reply(text, reply_markup=kb)
 

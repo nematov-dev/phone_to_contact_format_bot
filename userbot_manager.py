@@ -166,12 +166,19 @@ class UserbotManager:
         return accounts[start:] + accounts[:start]
 
     @staticmethod
-    def _extract_nick_name(full_name: str, username: str | None, fallback_phone: str) -> str:
+    def _extract_nick_name(
+        full_name: str,
+        username: str | None,
+        user_id: int | None,
+        fallback_phone: str,
+    ) -> str:
         if username:
             return f"@{username.lstrip('@')}"
         cleaned = full_name.strip()
         if cleaned and cleaned.lower() not in _TEMP_NAMES:
             return cleaned
+        if user_id:
+            return f"ID: {user_id}"
         return fallback_phone
 
     async def lookup_phone(self, phone: str) -> dict:
@@ -231,7 +238,7 @@ class UserbotManager:
                     user_id = getattr(profile_user, "id", None) or getattr(tg_user, "id", None)
                     access_hash = getattr(profile_user, "access_hash", None) or getattr(tg_user, "access_hash", None)
 
-                    nick_name = self._extract_nick_name(full_name, username, normalized_phone_str)
+                    nick_name = self._extract_nick_name(full_name, username, user_id, normalized_phone_str)
 
                     try:
                         if user_id is not None and access_hash is not None:

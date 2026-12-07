@@ -228,16 +228,23 @@ class UserbotManager:
                     full_name = f"{real_first} {real_last}".strip()
                     username = getattr(profile_user, "username", None) or getattr(tg_user, "username", None)
                     real_phone = getattr(profile_user, "phone", None) or getattr(tg_user, "phone", None)
+                    user_id = getattr(profile_user, "id", None) or getattr(tg_user, "id", None)
+                    access_hash = getattr(profile_user, "access_hash", None) or getattr(tg_user, "access_hash", None)
 
                     nick_name = self._extract_nick_name(full_name, username, normalized_phone_str)
 
                     try:
-                        await client(DeleteContactsRequest(id=[tg_user]))
+                        if user_id is not None and access_hash is not None:
+                            await client(
+                                DeleteContactsRequest(id=[InputPeerUser(user_id=user_id, access_hash=access_hash)])
+                            )
+                        else:
+                            await client(DeleteContactsRequest(id=[tg_user]))
                     except Exception as del_err:
                         logger.warning(f"[Lookup {phone}] Kontaktni o'chirishda xato: {del_err}")
 
                     logger.info(
-                        f"[Lookup {phone}] Topildi: id={tg_user.id}, nick='{nick_name}', username={username}"
+                        f"[Lookup {phone}] Topildi: id={user_id}, nick='{nick_name}', username={username}"
                     )
 
                     return {
@@ -245,7 +252,7 @@ class UserbotManager:
                         "contact": {
                             "phone_number": (real_phone or phone).lstrip("+"),
                             "nick_name": nick_name,
-                            "user_id": tg_user.id,
+                            "user_id": user_id,
                             "username": username,
                         },
                     }

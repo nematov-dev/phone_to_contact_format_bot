@@ -79,7 +79,7 @@ async def cmd_start(message: Message) -> None:
     await message.answer(
         "Salom! Tekshirmoqchi bo'lgan telefon raqamni yuboring.\n"
         "Masalan: <code>+998910010101</code>\n\n"
-        "Agar raqamda Telegram bo'lsa, nik/ismi va yozish tugmasini yuboraman."
+        "Agar raqamda Telegram bo'lsa, nik/ismi va yozish havolasini yuboraman."
     )
 
 
@@ -266,18 +266,32 @@ async def handle_phone_lookup(message: Message) -> None:
     c = res["contact"]
     phone_clean = str(c["phone_number"]).lstrip("+")
     nick_name = str(c.get("nick_name") or f"+{phone_clean}").strip()
-    tg_link = f"https://t.me/{c['username']}" if c.get("username") else f"https://t.me/+{phone_clean}"
+    username = c.get("username")
+    user_id = c.get("user_id")
 
-    kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="Yozish", url=tg_link)]
-        ]
-    )
+    if username:
+        clean_user = str(username).lstrip("@")
+        tg_link = f"https://t.me/{clean_user}"
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Yozish", url=tg_link)]
+            ]
+        )
+        text = (
+            f"👤 {escape(nick_name)}\n"
+            f"📞 +{escape(phone_clean)}"
+        )
+    else:
+        id_part = f"\n🆔 <code>{escape(str(user_id))}</code>" if user_id else ""
+        tg_user_link = f'\n🔗 <a href="tg://user?id={user_id}">User ID orqali ochish</a>' if user_id else ""
+        text = (
+            f"👤 {escape(nick_name)}\n"
+            f"📞 +{escape(phone_clean)}"
+            f"{id_part}"
+            f"{tg_user_link}"
+        )
+        kb = None
 
-    text = (
-        f"👤 {escape(nick_name)}\n"
-        f"📞 +{escape(phone_clean)}"
-    )
     await message.reply(text, reply_markup=kb)
 
 

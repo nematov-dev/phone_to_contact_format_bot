@@ -284,14 +284,13 @@ async def handle_phone_lookup(message: Message) -> None:
         )
     else:
         kb = None
-        lines = []
-        if nick_name and nick_name != f"+{phone_clean}":
-            lines.append(f"👤 {escape(nick_name)}")
-        lines.append(f"📞 +{escape(phone_clean)}")
         if user_id:
-            lines.append(f"🆔 <code>{escape(str(user_id))}</code>")
-            lines.append(f'🔗 <a href="tg://user?id={user_id}">User ID orqali ochish</a>')
-        text = "\n".join(lines)
+            text = (
+                f"📞 +{escape(phone_clean)}\n"
+                f"🆔 <code>{escape(str(user_id))}</code>"
+            )
+        else:
+            text = f"📞 +{escape(phone_clean)}"
 
     await message.reply(text, reply_markup=kb)
 

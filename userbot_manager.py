@@ -219,24 +219,27 @@ class UserbotManager:
                         return {"status": "not_found"}
 
                     tg_user = result.users[0]
+                    user_id = getattr(tg_user, "id", None)
+                    access_hash = getattr(tg_user, "access_hash", None)
 
                     profile_user = tg_user
-                    try:
-                        users_resp = await client(
-                            GetUsersRequest(id=[InputPeerUser(user_id=tg_user.id, access_hash=tg_user.access_hash)])
-                        )
-                        if users_resp:
-                            profile_user = users_resp[0]
-                    except Exception as u_err:
-                        logger.warning(f"[Lookup {phone}] GetUsersRequest xatosi: {u_err}")
+                    if user_id is not None and access_hash is not None:
+                        try:
+                            users_resp = await client(
+                                GetUsersRequest(id=[InputPeerUser(user_id=user_id, access_hash=access_hash)])
+                            )
+                            if users_resp:
+                                profile_user = users_resp[0]
+                        except Exception as u_err:
+                            logger.warning(f"[Lookup {phone}] GetUsersRequest xatosi: {u_err}")
 
                     real_first = (getattr(profile_user, "first_name", None) or "").strip()
                     real_last = (getattr(profile_user, "last_name", None) or "").strip()
                     full_name = f"{real_first} {real_last}".strip()
                     username = getattr(profile_user, "username", None) or getattr(tg_user, "username", None)
                     real_phone = getattr(profile_user, "phone", None) or getattr(tg_user, "phone", None)
-                    user_id = getattr(profile_user, "id", None) or getattr(tg_user, "id", None)
-                    access_hash = getattr(profile_user, "access_hash", None) or getattr(tg_user, "access_hash", None)
+                    user_id = getattr(profile_user, "id", None) or user_id
+                    access_hash = getattr(profile_user, "access_hash", None) or access_hash
 
                     nick_name = self._extract_nick_name(full_name, username, user_id, normalized_phone_str)
 

@@ -1,16 +1,19 @@
 import asyncio
+from html import escape
 import logging
-import os
 import re
-
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramNetworkError
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-USERBOT_ID = int(os.environ.get("USERBOT_ID", "0"))  # Userbot akkauntning raqamli Telegram ID si
+from config import ADMIN_IDS, BOT_TOKEN, DAILY_CHECK_LIMIT
+from database import add_or_update_account, delete_account, init_db, list_accounts
+from userbot_manager import UserbotManager
 
 logging.basicConfig(
     level=logging.INFO,
@@ -19,97 +22,296 @@ logging.basicConfig(
 logger = logging.getLogger("bot")
 
 router = Router()
+ub_manager = UserbotManager()
 PHONE_REGEX = re.compile(r"^\+?\d{7,15}$")
 
-# requester_id -> message obyekti (javob qaytarish uchun)
-pending_requests: dict[int, Message] = {}
+
+class AddAccountFSM(StatesGroup):
+    waiting_phone = State()
+    waiting_code = State()
+    waiting_2fa = State()
+
+
+def is_admin(user_id: int | None) -> bool:
+    return user_id is not None and user_id in ADMIN_IDS
+
+
+def admin_menu_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="➕ Akkaunt qo'shish", callback_data="adm:add")],
+            [InlineKeyboardButton(text="📋 Akkauntlar ro'yxati", callback_data="adm:list")],
+            [InlineKeyboardButton(text="🗑 Akkaunt o'chirish", callback_data="adm:del_menu")],
+        ]
+    )
+
+
+def format_accounts_text() -> str:
+    accounts = list_accounts()
+    if not accounts:
+        return "📭 Hozircha birorta ham Telegram akkaunt ulanmagan."
+
+    lines = ["📊 <b>Ulangan akkauntlar holati:</b>\n"]
+    for acc in accounts:
+        st = acc["status"]
+        if st == "active":
+            badge = "🟢 Faol"
+        elif st == "limit_full":
+            badge = "🟡 Limit to'lgan"
+        else:
+            badge = "🔴 O'chirilgan / Xato"
+
+        extra = ""
+        if acc.get("blocked_until"):
+            extra += f"\n   ⏳ Blok tugashi: <code>{acc['blocked_until'][:19]}</code>"
+        if acc.get("last_error"):
+            extra += f"\n   ⚠️ Sabab: <i>{escape(str(acc['last_error']))}</i>"
+
+        lines.append(
+            f"<b>#{acc['id']}</b> | <code>{escape(str(acc['phone']))}</code>\n"
+            f"   Holat: <b>{badge}</b> | Bugun: <b>{acc['daily_used']}/{DAILY_CHECK_LIMIT}</b>{extra}"
+        )
+    return "\n\n".join(lines)
 
 
 @router.message(Command("start"))
 async def cmd_start(message: Message) -> None:
     await message.answer(
-        "Salom! Telefon raqam yuboring (masalan: <code>+998999666676</code>)."
+        "Salom! Tekshirmoqchi bo'lgan telefon raqamni yuboring.\n"
+        "Masalan: <code>+998910010101</code>\n\n"
+        "Agar raqamda Telegram bo'lsa, nik/ismi va yozish havolasini yuboraman."
     )
 
 
-# 1) Userbot kontaktni botga yuborganda ishlaydi
-@router.message(F.from_user.id == USERBOT_ID, F.contact)
-async def on_contact_from_userbot(message: Message, bot: Bot) -> None:
-    caption = message.caption or ""
-    parts = caption.split("|")
-    requester_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
-
-    c = message.contact
-    if not c:
+@router.message(Command("admin"))
+async def cmd_admin(message: Message, state: FSMContext) -> None:
+    if not is_admin(message.from_user.id if message.from_user else None):
         return
+    await state.clear()
+    await message.answer("🛠 <b>Admin panel</b>", reply_markup=admin_menu_kb())
 
-    if requester_id and requester_id in pending_requests:
-        orig_msg = pending_requests.pop(requester_id)
-        try:
-            await bot.send_contact(
-                chat_id=requester_id,
-                phone_number=c.phone_number,
-                first_name=c.first_name or "Contact",
-                last_name=c.last_name or None,
-                user_id=c.user_id,
-                reply_to_message_id=orig_msg.message_id,
-            )
-            return
-        except Exception as err:
-            logger.warning(f"Foydalanuvchiga kontakt yuborishda xato: {err}")
 
-    if requester_id:
-        await bot.send_contact(
-            chat_id=requester_id,
-            phone_number=c.phone_number,
-            first_name=c.first_name or "Contact",
-            last_name=c.last_name or None,
-            user_id=c.user_id,
+@router.callback_query(F.data == "adm:back")
+async def cb_admin_back(callback: CallbackQuery, state: FSMContext) -> None:
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat yo'q", show_alert=True)
+        return
+    await state.clear()
+    await callback.message.edit_text("🛠 <b>Admin panel</b>", reply_markup=admin_menu_kb())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "adm:list")
+async def cb_admin_list(callback: CallbackQuery) -> None:
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat yo'q", show_alert=True)
+        return
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🔄 Yangilash", callback_data="adm:list")],
+            [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="adm:back")],
+        ]
+    )
+    await callback.message.edit_text(format_accounts_text(), reply_markup=kb)
+    await callback.answer()
+
+
+@router.callback_query(F.data == "adm:add")
+async def cb_admin_add(callback: CallbackQuery, state: FSMContext) -> None:
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat yo'q", show_alert=True)
+        return
+    await state.set_state(AddAccountFSM.waiting_phone)
+    kb = InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text="❌ Bekor qilish", callback_data="adm:cancel_add")]]
+    )
+    await callback.message.edit_text(
+        "📱 Qo'shmoqchi bo'lgan Telegram akkaunt raqamini yuboring:\n"
+        "Masalan: <code>+998901234567</code>",
+        reply_markup=kb,
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "adm:cancel_add")
+async def cb_cancel_add(callback: CallbackQuery, state: FSMContext) -> None:
+    if not is_admin(callback.from_user.id):
+        return
+    await ub_manager.cancel_login(callback.from_user.id)
+    await state.clear()
+    await callback.message.edit_text("Bekor qilindi.\n\n🛠 <b>Admin panel</b>", reply_markup=admin_menu_kb())
+    await callback.answer()
+
+
+@router.message(AddAccountFSM.waiting_phone)
+async def fsm_phone(message: Message, state: FSMContext) -> None:
+    if not is_admin(message.from_user.id if message.from_user else None):
+        return
+    ok, msg_text = await ub_manager.start_login(message.from_user.id, message.text or "")
+    if not ok:
+        await message.answer(f"❌ {escape(msg_text)}")
+        return
+    await state.set_state(AddAccountFSM.waiting_code)
+    await message.answer(f"✅ {escape(msg_text)}")
+
+
+@router.message(AddAccountFSM.waiting_code)
+async def fsm_code(message: Message, state: FSMContext) -> None:
+    if not is_admin(message.from_user.id if message.from_user else None):
+        return
+    status, payload = await ub_manager.submit_code(message.from_user.id, message.text or "")
+    if status == "done":
+        phone, session_name = payload.split("|", 1)
+        add_or_update_account(phone, session_name)
+        await state.clear()
+        await message.answer(
+            f"🎉 Akkaunt muvaffaqiyatli ulandi: <code>{escape(phone)}</code>",
+            reply_markup=admin_menu_kb(),
         )
+    elif status == "need_2fa":
+        await state.set_state(AddAccountFSM.waiting_2fa)
+        await message.answer(f"🔐 {escape(payload)}")
+    else:
+        await message.answer(f"❌ {escape(payload)}")
 
 
-# 2) Userbot "topilmadi" deb javob berganda ishlaydi
-@router.message(F.from_user.id == USERBOT_ID, F.text.startswith("LOOKUP_RESULT|"))
-async def on_result_from_userbot(message: Message, bot: Bot) -> None:
-    parts = (message.text or "").split("|", 3)
-    requester_id = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
-    status = parts[2] if len(parts) > 2 else ""
+@router.message(AddAccountFSM.waiting_2fa)
+async def fsm_2fa(message: Message, state: FSMContext) -> None:
+    if not is_admin(message.from_user.id if message.from_user else None):
+        return
+    ok, payload = await ub_manager.submit_2fa_password(message.from_user.id, message.text or "")
+    if ok:
+        phone, session_name = payload.split("|", 1)
+        add_or_update_account(phone, session_name)
+        await state.clear()
+        await message.answer(
+            f"🎉 2FA bilan akkaunt muvaffaqiyatli ulandi: <code>{escape(phone)}</code>",
+            reply_markup=admin_menu_kb(),
+        )
+    else:
+        await message.answer(f"❌ {escape(payload)}")
 
-    if requester_id:
-        pending_requests.pop(requester_id, None)
-        if status == "not_found":
-            await bot.send_message(requester_id, "❌ Bu raqamda Telegram topilmadi yoki kontakt yopiq.")
 
-
-# 3) Oddiy foydalanuvchidan telefon raqam kelganda ishlaydi
-@router.message(F.text)
-async def on_phone_message(message: Message, bot: Bot) -> None:
-    if not USERBOT_ID:
-        await message.reply("⚠️ USERBOT_ID sozlanmagan.")
+@router.callback_query(F.data == "adm:del_menu")
+async def cb_del_menu(callback: CallbackQuery) -> None:
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat yo'q", show_alert=True)
+        return
+    accounts = list_accounts()
+    if not accounts:
+        await callback.answer("O'chirish uchun akkaunt yo'q", show_alert=True)
         return
 
+    buttons = [
+        [InlineKeyboardButton(text=f"🗑 #{a['id']} {a['phone']} ({a['status']})", callback_data=f"adm:del:{a['id']}")]
+        for a in accounts
+    ]
+    buttons.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="adm:back")])
+    await callback.message.edit_text(
+        "🗑 O'chirmoqchi bo'lgan akkauntni tanlang:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("adm:del:"))
+async def cb_delete_account(callback: CallbackQuery) -> None:
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat yo'q", show_alert=True)
+        return
+    acc_id = int(callback.data.split(":")[-1])
+    deleted = delete_account(acc_id)
+    if deleted:
+        await ub_manager.close_account_client(acc_id, deleted["session_name"])
+        await callback.answer("O'chirildi", show_alert=True)
+    else:
+        await callback.answer("Topilmadi", show_alert=True)
+
+    await callback.message.edit_text(format_accounts_text(), reply_markup=admin_menu_kb())
+
+
+@router.message(F.text)
+async def handle_phone_lookup(message: Message) -> None:
     raw = (message.text or "").strip().replace(" ", "").replace("-", "")
     if not PHONE_REGEX.match(raw):
-        await message.reply("Iltimos, to'g'ri telefon raqam yuboring. Masalan: <code>+998999666676</code>")
+        await message.reply("Iltimos, to'g'ri telefon raqam yuboring. Masalan: <code>+998910010101</code>")
         return
 
-    normalized = raw if raw.startswith("+") else "+" + raw
-    if message.from_user:
-        pending_requests[message.from_user.id] = message
+    normalized_phone = raw if raw.startswith("+") else "+" + raw
+    wait_msg = await message.reply("🔎 Tekshirilmoqda...")
 
-    await message.reply("🔎 Tekshirilmoqda...")
-    await bot.send_message(USERBOT_ID, f"LOOKUP_REQ|{message.from_user.id}|{normalized}")
+    try:
+        res = await ub_manager.lookup_phone(normalized_phone)
+    except Exception as e:
+        logger.exception(f"[Lookup {normalized_phone}] Handler darajasida kutilmagan xato: {e}")
+        res = {"status": "not_found"}
+
+    try:
+        await wait_msg.delete()
+    except Exception:
+        pass
+
+    if res["status"] == "no_accounts":
+        await message.reply("⚠️ Tizimda birorta ham Telegram akkaunt ulanmagan (/admin).")
+        return
+
+    if res["status"] == "all_limits_full":
+        await message.reply("⚠️ Hozircha barcha akkauntlar limit to'lgan. Birozdan keyin qayta urinib ko'ring.")
+        return
+
+    if res["status"] == "not_found":
+        await message.reply("❌ Bu raqamda Telegram yo'q yoki kontakt yopiq.")
+        return
+
+    c = res["contact"]
+    phone_clean = str(c["phone_number"]).lstrip("+")
+    nick_name = str(c.get("nick_name") or "").strip()
+    username = c.get("username")
+    user_id = c.get("user_id")
+
+    if username:
+        clean_user = str(username).lstrip("@")
+        tg_link = f"https://t.me/{clean_user}"
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Yozish", url=tg_link)]
+            ]
+        )
+        display_nick = nick_name or f"@{clean_user}"
+        text = (
+            f"👤 {escape(display_nick)}\n"
+            f"📞 +{escape(phone_clean)}"
+        )
+    else:
+        kb = None
+        if user_id:
+            text = (
+                f"📞 +{escape(phone_clean)}\n"
+                f"🆔 <code>{escape(str(user_id))}</code>\n"
+                f'<a href="tg://user?id={user_id}">Profilni ochish</a>'
+            )
+        else:
+            text = f"📞 +{escape(phone_clean)}"
+
+    await message.reply(text, reply_markup=kb)
 
 
 async def main() -> None:
-    if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN muhit o'zgaruvchisini kiriting.")
+    init_db()
     bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.include_router(router)
     logger.info("Bot ishga tushdi...")
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        logger.info("Bot to'xtatildi.")
+    except TelegramNetworkError as e:
+        logger.error(f"Telegram tarmoq xatosi: {e}")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        pass

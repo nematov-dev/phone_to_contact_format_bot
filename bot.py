@@ -78,8 +78,7 @@ def format_accounts_text() -> str:
 async def cmd_start(message: Message) -> None:
     await message.answer(
         "Salom! Tekshirmoqchi bo'lgan telefon raqamni yuboring.\n"
-        "Masalan: <code>+998910010101</code>\n\n"
-        "Agar raqamda Telegram bo'lsa, nik/ismi va yozish havolasini yuboraman."
+        "Masalan: <code>+998910010101</code>"
     )
 
 
@@ -230,6 +229,24 @@ async def cb_delete_account(callback: CallbackQuery) -> None:
     await callback.message.edit_text(format_accounts_text(), reply_markup=admin_menu_kb())
 
 
+@router.callback_query(F.data.startswith("dm:"))
+async def cb_send_dm(callback: CallbackQuery) -> None:
+    target_key = callback.data.split(":", 1)[1]
+    sender = callback.from_user
+    sender_label = (
+        f"@{sender.username}"
+        if sender and sender.username
+        else (sender.full_name if sender else "Foydalanuvchi")
+    )
+
+    dm_text = (
+        "Assalomu alaykum! Siz bilan Telegram orqali bog'lanishmoqchi bo'lgan foydalanuvchi bor "
+        f"({sender_label}). Javob berish uchun unga to'g'ridan-to'g'ri yozishingiz mumkin."
+    )
+    ok, msg = await ub_manager.send_dm_via_userbot(target_key, dm_text)
+    await callback.answer(msg, show_alert=True)
+
+
 @router.message(F.text)
 async def handle_phone_lookup(message: Message) -> None:
     raw = (message.text or "").strip().replace(" ", "").replace("-", "")
@@ -264,42 +281,27 @@ async def handle_phone_lookup(message: Message) -> None:
         return
 
     c = res["contact"]
-    phone_clean = str(c["phone_number"]).lstrip("+")
-    nick_name = str(c.get("nick_name") or "").strip()
-    username = c.get("username")
-    user_id = c.get("user_id")
+    contact_kwargs = {
+        "phone_number": str(c["phone_number"]),
+        "first_name": str(c.get("first_name") or normalized_phone),
+    }
+    if c.get("last_name"):
+        contact_kwargs["last_name"] = str(c["last_name"])
+    if c.get("user_id") is not None:
+        contact_kwargs["user_id"] = int(c["user_id"])
 
-    if username:
-        clean_user = str(username).lstrip("@")
-        tg_link = f"https://t.me/{clean_user}"
+    await message.reply_contact(**contact_kwargs)
+
+    if not c.get("username") and c.get("target_key"):
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="Yozish", url=tg_link)]
+                [InlineKeyboardButton(text="📩 Userbot orqali yozish", callback_data=f"dm:{c['target_key']}")]
             ]
         )
-        display_nick = nick_name or f"@{clean_user}"
-        text = (
-            f"👤 {escape(display_nick)}\n"
-            f"📞 +{escape(phone_clean)}"
+        await message.answer(
+            "Ushbu foydalanuvchida <b>username</b> yo'q. Agar xohlasangiz, userbot akkaunt orqali unga aloqa xabari yuborishim mumkin:",
+            reply_markup=kb,
         )
-        await message.reply(text, reply_markup=kb)
-    else:
-        if user_id:
-            text = (
-                f"📞 +{escape(phone_clean)}\n"
-                f"🆔 <code>{escape(str(user_id))}</code>"
-            )
-            await message.reply(text)
-            try:
-                await message.reply_contact(
-                    phone_number=f"+{phone_clean}",
-                    first_name=f"ID {user_id}",
-                    user_id=int(user_id),
-                )
-            except Exception as c_err:
-                logger.warning(f"[Lookup {phone_clean}] Kontakt yuborishda xato: {c_err}")
-        else:
-            await message.reply(f"📞 +{escape(phone_clean)}")
 
 
 async def main() -> None:

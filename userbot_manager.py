@@ -1,12 +1,15 @@
 import asyncio
 import logging
 import os
+import time
 from telethon import TelegramClient
 from telethon.errors import (
     FloodWaitError,
     PhoneCodeExpiredError,
     PhoneCodeInvalidError,
     SessionPasswordNeededError,
+    UserIsBlockedError,
+    UserPrivacyRestrictedError,
 )
 from telethon.tl.functions.contacts import DeleteContactsRequest, ImportContactsRequest
 from telethon.tl.functions.users import GetUsersRequest
@@ -23,6 +26,7 @@ from database import (
 logger = logging.getLogger("userbot_manager")
 
 _TEMP_NAMES = {"temp", "check", "contact", "telegram", "user", "telegram user"}
+_LOOKUP_CACHE_TTL = 900  # 15 daqiqa
 
 
 class UserbotManager:
@@ -30,11 +34,63 @@ class UserbotManager:
         os.makedirs(SESSIONS_DIR, exist_ok=True)
         self._clients: dict[int, TelegramClient] = {}
         self._pending_logins: dict[int, dict] = {}
+        self._lookup_targets: dict[str, dict] = {}
         self._lock = asyncio.Lock()
         self._rr_index = 0
 
     def _session_path(self, session_name: str) -> str:
         return os.path.join(SESSIONS_DIR, session_name)
+
+    def _cleanup_expired_targets(self) -> None:
+        now = time.time()
+        expired = [k for k, v in self._lookup_targets.items() if now - v["created_at"] > _LOOKUP_CACHE_TTL]
+        for k in expired:
+            self._lookup_targets.pop(k, None)
+
+    def store_lookup_target(self, acc_id: int, phone: str, user_id: int, access_hash: int) -> str:
+        self._cleanup_expired_targets()
+        key = f"{acc_id}:{user_id}:{int(time.time() * 1000) % 100000}"
+        self._lookup_targets[key] = {
+            "acc_id": acc_id,
+            "phone": phone,
+            "user_id": int(user_id),
+            "access_hash": int(access_hash),
+            "created_at": time.time(),
+        }
+        return key
+
+    async def send_dm_via_userbot(self, target_key: str, text: str) -> tuple[bool, str]:
+        self._cleanup_expired_targets()
+        target = self._lookup_targets.get(target_key)
+        if not target:
+            return False, "So'rov vaqti tugagan. Raqamni qaytadan tekshiring."
+
+        accounts = list_accounts()
+        acc = next((a for a in accounts if a["id"] == target["acc_id"] and a["status"] == "active"), None)
+        if not acc:
+            acc = next((a for a in accounts if a["status"] == "active"), None)
+        if not acc:
+            return False, "Xabar yuborish uchun faol userbot akkaunt topilmadi."
+
+        async with self._lock:
+            try:
+                client = await self.get_client(acc)
+                peer = InputPeerUser(user_id=target["user_id"], access_hash=target["access_hash"])
+                await client.send_message(peer, text)
+                logger.info(
+                    f"[DM] Acc #{acc['id']} ({acc['phone']}) -> user_id={target['user_id']} ga xabar yubordi."
+                )
+                return True, "Xabar userbot akkaunt orqali foydalanuvchiga yuborildi."
+            except UserPrivacyRestrictedError:
+                return False, "Foydalanuvchi maxfiylik sozlamalari sababli xabar qabul qilmaydi."
+            except UserIsBlockedError:
+                return False, "Foydalanuvchi userbotni bloklagan."
+            except FloodWaitError as e:
+                mark_account_limit_full(acc["id"], wait_seconds=e.seconds, reason=f"FloodWait DM: {e.seconds}s")
+                return False, f"Vaqtinchalik limit ({e.seconds}s). Keyinroq urinib ko'ring."
+            except Exception as e:
+                logger.exception(f"[DM] Xabar yuborishda xato: {e}")
+                return False, f"Xabar yuborishda xatolik: {e}"
 
     async def get_client(self, account: dict) -> TelegramClient:
         acc_id = account["id"]
@@ -166,20 +222,22 @@ class UserbotManager:
         return accounts[start:] + accounts[:start]
 
     @staticmethod
-    def _extract_nick_name(
-        full_name: str,
+    def _extract_first_name(
+        first_name: str,
+        last_name: str,
         username: str | None,
         user_id: int | None,
         fallback_phone: str,
-    ) -> str:
+    ) -> tuple[str, str]:
+        f_clean = first_name.strip()
+        l_clean = last_name.strip()
+        if f_clean and f_clean.lower() not in _TEMP_NAMES:
+            return f_clean, l_clean
         if username:
-            return f"@{username.lstrip('@')}"
-        cleaned = full_name.strip()
-        if cleaned and cleaned.lower() not in _TEMP_NAMES:
-            return cleaned
+            return f"@{username.lstrip('@')}", l_clean
         if user_id:
-            return f"ID: {user_id}"
-        return fallback_phone
+            return f"ID {user_id}", l_clean
+        return fallback_phone, l_clean
 
     async def lookup_phone(self, phone: str) -> dict:
         async with self._lock:
@@ -204,7 +262,7 @@ class UserbotManager:
                     contact_input = InputPhoneContact(
                         client_id=0,
                         phone=normalized_phone_str,
-                        first_name="Temp",
+                        first_name="Contact",
                         last_name="",
                     )
                     logger.info(f"[Lookup {phone}] Acc #{acc_id} ({acc['phone']}) tekshirmoqda...")
@@ -235,13 +293,14 @@ class UserbotManager:
 
                     real_first = (getattr(profile_user, "first_name", None) or "").strip()
                     real_last = (getattr(profile_user, "last_name", None) or "").strip()
-                    full_name = f"{real_first} {real_last}".strip()
                     username = getattr(profile_user, "username", None) or getattr(tg_user, "username", None)
                     real_phone = getattr(profile_user, "phone", None) or getattr(tg_user, "phone", None)
                     user_id = getattr(profile_user, "id", None) or user_id
                     access_hash = getattr(profile_user, "access_hash", None) or access_hash
 
-                    nick_name = self._extract_nick_name(full_name, username, user_id, normalized_phone_str)
+                    first_name, last_name = self._extract_first_name(
+                        real_first, real_last, username, user_id, normalized_phone_str
+                    )
 
                     try:
                         if user_id is not None and access_hash is not None:
@@ -253,17 +312,28 @@ class UserbotManager:
                     except Exception as del_err:
                         logger.warning(f"[Lookup {phone}] Kontaktni o'chirishda xato: {del_err}")
 
+                    target_key = None
+                    if not username and user_id is not None and access_hash is not None:
+                        target_key = self.store_lookup_target(
+                            acc_id=acc_id,
+                            phone="+" + str(real_phone or phone).lstrip("+"),
+                            user_id=int(user_id),
+                            access_hash=int(access_hash),
+                        )
+
                     logger.info(
-                        f"[Lookup {phone}] Topildi: id={user_id}, nick='{nick_name}', username={username}"
+                        f"[Lookup {phone}] Topildi: id={user_id}, first='{first_name}', username={username}"
                     )
 
                     return {
                         "status": "found",
                         "contact": {
-                            "phone_number": (real_phone or phone).lstrip("+"),
-                            "nick_name": nick_name,
+                            "phone_number": "+" + str(real_phone or phone).lstrip("+"),
+                            "first_name": first_name,
+                            "last_name": last_name,
                             "user_id": user_id,
                             "username": username,
+                            "target_key": target_key,
                         },
                     }
 

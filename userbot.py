@@ -5,7 +5,7 @@ import re
 from telethon import TelegramClient, events
 from telethon.errors import FloodWaitError
 from telethon.tl.functions.contacts import ImportContactsRequest
-from telethon.tl.types import InputPhoneContact
+from telethon.tl.types import InputMediaContact, InputPhoneContact
 
 from config import API_HASH, API_ID
 
@@ -15,7 +15,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("userbot")
 
-SESSION_PATH = os.path.join(os.path.dirname(__file__), "my_userbot")
+SESSION_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "my_userbot")
 client = TelegramClient(SESSION_PATH, API_ID, API_HASH)
 
 FORMAT_HELP_TEXT = (
@@ -39,7 +39,7 @@ def parse_phone(raw_text: str) -> tuple[str | None, bool]:
     if not text or len(text) > 35:
         return None, False
 
-    # Oddiy gap yoki so'z bo'lsa o'tkazib yuboramiz
+    # Oddiy gap yoki harflar aralashgan matnni o'tkazib yuborish
     if re.search(r"[a-zA-Zа-яА-ЯўқғҳЎҚҒҲ]", text):
         return None, False
 
@@ -50,11 +50,11 @@ def parse_phone(raw_text: str) -> tuple[str | None, bool]:
     if len(digits) < 5:
         return None, False
 
-    # 9 xonali O'zbekiston raqami -> +998XXXXXXXXX
+    # 9 xonali mahalliy format -> +998XXXXXXXXX
     if len(digits) == 9:
         return f"+998{digits}", True
 
-    # 12 xonali 998... raqam -> +998XXXXXXXXX
+    # 12 xonali 998... format -> +998XXXXXXXXX
     if len(digits) == 12 and digits.startswith("998"):
         return f"+{digits}", True
 
@@ -62,7 +62,7 @@ def parse_phone(raw_text: str) -> tuple[str | None, bool]:
     if text.startswith("+") and 10 <= len(digits) <= 15 and not digits.startswith("998"):
         return f"+{digits}", True
 
-    # Raqamga o'xshaydi, lekin uzunligi yoki formati noto'g'ri
+    # Raqamga o'xshaydi, lekin formati yoki uzunligi xato
     return None, True
 
 
@@ -93,7 +93,7 @@ async def on_private_message(event: events.NewMessage.Event) -> None:
     if getattr(sender, "bot", False):
         return
 
-    # Media (kontakt, rasm, fayl va h.k.) kelsa qaytadan ishlamaslik
+    # Media xabarlarni (kontakt, rasm, fayl va h.k.) qaytadan ishlamaslik
     if event.message.media:
         return
 
@@ -112,11 +112,15 @@ async def on_private_message(event: events.NewMessage.Event) -> None:
         first_name, last_name = await save_to_contacts(normalized_phone)
 
         # 2. Yozgan odamga kontakt ulashish qilib yuborish
-        await client.send_contact(
-            entity=event.chat_id,
-            phone=normalized_phone,
+        contact_media = InputMediaContact(
+            phone_number=normalized_phone,
             first_name=first_name,
             last_name=last_name,
+            vcard="",
+        )
+        await client.send_file(
+            entity=event.chat_id,
+            file=contact_media,
             reply_to=event.id,
         )
         logger.info(f"Saqlandi va yuborildi: {normalized_phone} -> chat={event.chat_id}")

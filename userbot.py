@@ -18,6 +18,8 @@ logger = logging.getLogger("userbot")
 SESSION_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "my_userbot")
 client = TelegramClient(SESSION_PATH, API_ID, API_HASH)
 
+DELAY_SECONDS = 2
+
 FORMAT_HELP_TEXT = (
     "❌ Raqam noto'g'ri formatda yozildi.\n\n"
     "Iltimos, shu tartibda yozing:\n"
@@ -39,7 +41,6 @@ def parse_phone(raw_text: str) -> tuple[str | None, bool]:
     if not text or len(text) > 35:
         return None, False
 
-    # Oddiy gap yoki harflar aralashgan matnni o'tkazib yuborish
     if re.search(r"[a-zA-Zа-яА-ЯўқғҳЎҚҒҲ]", text):
         return None, False
 
@@ -50,19 +51,15 @@ def parse_phone(raw_text: str) -> tuple[str | None, bool]:
     if len(digits) < 5:
         return None, False
 
-    # 9 xonali mahalliy format -> +998XXXXXXXXX
     if len(digits) == 9:
         return f"+998{digits}", True
 
-    # 12 xonali 998... format -> +998XXXXXXXXX
     if len(digits) == 12 and digits.startswith("998"):
         return f"+{digits}", True
 
-    # + bilan boshlangan boshqa xalqaro raqamlar (10-15 raqam)
     if text.startswith("+") and 10 <= len(digits) <= 15 and not digits.startswith("998"):
         return f"+{digits}", True
 
-    # Raqamga o'xshaydi, lekin formati yoki uzunligi xato
     return None, True
 
 
@@ -93,7 +90,6 @@ async def on_private_message(event: events.NewMessage.Event) -> None:
     if getattr(sender, "bot", False):
         return
 
-    # Media xabarlarni (kontakt, rasm, fayl va h.k.) qaytadan ishlamaslik
     if event.message.media:
         return
 
@@ -104,12 +100,19 @@ async def on_private_message(event: events.NewMessage.Event) -> None:
         return
 
     if normalized_phone is None:
+        await asyncio.sleep(DELAY_SECONDS)
         await event.reply(FORMAT_HELP_TEXT, parse_mode="html")
         return
 
     try:
+        # Xavfsizlik uchun biroz kutish
+        await asyncio.sleep(DELAY_SECONDS)
+
         # 1. Kontaktga saqlash
         first_name, last_name = await save_to_contacts(normalized_phone)
+
+        # Kontakt qo'shilgandan keyin yuborishdan oldin yana biroz kutish
+        await asyncio.sleep(DELAY_SECONDS)
 
         # 2. Yozgan odamga kontakt ulashish qilib yuborish
         contact_media = InputMediaContact(
